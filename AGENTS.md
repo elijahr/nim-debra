@@ -54,6 +54,10 @@ Under the hood, `src/debra.nim` re-exports `lockfree/smr/nebr`.
 
 ## Gotchas for AI agents
 
+- **Bounded test suites:** every Nim test task routes through `runSuite` in `debra.nimble`, which runs each compiled suite under GNU `timeout --kill-after=10 <secs>` (default 300s) with stdin from the null device. Never add raw `nim c -r` / `nim r` calls to test tasks. Give heavy suites an explicit budget (`runSuite(file, timeoutSec = 600)`). `DEBRA_TEST_TIMEOUT=<secs>` overrides the budget; `=0` is the only opt-out and is for local debugging only. Without GNU `timeout`/`gtimeout` (stock macOS, Windows) the runner falls back to the portable `scripts/bounded_run.nim` (compiled once into `nimcache/tools/`), so suites stay bounded with no extra installs; `DEBRA_FORCE_PORTABLE_TIMEOUT=1` forces that fallback (used to test it where GNU `timeout` exists). The task only refuses to run if that helper fails to compile.
+- **Fast bundled unit tests (`just test-fast` / `nimble testFast`):** nim-debra bundles only `tests/test.nim` (which aggregates the unit suites) into one binary under `nimcache/megatest.nim` with the same wall-clock timeout, under the default memory manager. The other `tests/t*.nim` files are negative/compile-fail harnesses and must not be bundled; `just test` runs everything (4 MMs, C++, `nim check` negative test, `should_fail` runner).
+- **Cross-workspace compiler caching:** `config.nims`, `.envrc`, and CMake apply `-ffile-prefix-map` (mapping the physical checkout root to `/debra`) and configure `ccache` with `CCACHE_BASEDIR` and `CCACHE_NOHASHDIR=1`, while keeping `NIMCACHE` isolated per workspace (`nimcache/`). Set `CCACHE_DISABLE=1` or `POLYFORM_NO_CCACHE=1` to bypass `ccache`.
+
 - **GCC `__atomic_*_n` at 16 bytes silently calls libatomic** — even with
   `-mcx16` / `-march=armv8.1-a+lse`. Use `__sync_val_compare_and_swap` on
   GCC paths (any arch). CI's objdump regression test catches accidental
