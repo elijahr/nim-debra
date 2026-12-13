@@ -86,7 +86,7 @@ just check-protection
 - **Build & Test Cache Isolation**: Compilation caches are scoped under project-local `nimcache/tests/` via `nim.cfg` and `tests/config.nims` (preventing disk bloat in `~/.cache/nim`), test binaries are auto-pruned upon test completion, and caches can be purged with `just clean-cache`.
 - **Cross-Workspace `ccache` Reuse**: `config.nims`, `.envrc`, and CMake enable `ccache` with `-ffile-prefix-map` and isolated per-workspace `NIMCACHE` (`nimcache/`). Opt out with `CCACHE_DISABLE=1` or `POLYFORM_NO_CCACHE=1`.
 - **Fast Unit Test Bundling (`just test-fast`)**: `nimble testFast` bundles `tests/unit/t*.nim` (if present) or `tests/t*.nim` excluding `*_integration.nim` into one temporary `nimcache/megatest.nim` binary under the same bounded timeout.
-- **Bounded Test Suites**: `nimble test` compiles each suite, then runs it under GNU `timeout --kill-after=10 300` with stdin from `/dev/null`, so a hung suite fails with `TIMEOUT: <suite> exceeded <N>s` instead of stalling CI. Override with `DEBRA_TEST_TIMEOUT=<secs>` (`=0` disables the bound for local debugging). Requires GNU coreutils on PATH (macOS: `brew install coreutils`).
+- **Bounded Test Suites**: `nimble test` compiles each suite, then runs it under GNU `timeout --kill-after=10 300` with stdin from `/dev/null`, so a hung suite fails with `TIMEOUT: <suite> exceeded <N>s` instead of stalling CI. Override with `DEBRA_TEST_TIMEOUT=<secs>` (`=0` disables the bound for local debugging). Without GNU `timeout`/`gtimeout` (stock macOS, Windows) it uses the portable `scripts/bounded_run.nim` fallback automatically; `DEBRA_FORCE_PORTABLE_TIMEOUT=1` forces it.
 
 ---
 

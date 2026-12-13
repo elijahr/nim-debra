@@ -23,13 +23,17 @@ requires "typestates >= 0.14.0 & < 0.15.0"
 # std/unittest has no per-test timeout, so every suite runs under a wall-clock
 # bound enforced here. Compilation is unbounded; execution is wrapped in GNU
 # `timeout --kill-after=10 <secs>` with stdin redirected from the null device so
-# a suite can never block on a TTY read. Override the budget with
+# a suite can never block on a TTY read. Without GNU `timeout`/`gtimeout` (stock
+# macOS, Windows) it falls back to scripts/bounded_run.nim, a portable Nim
+# runner with the same semantics; `DEBRA_FORCE_PORTABLE_TIMEOUT=1` forces
+# that fallback. Override the budget with
 # `DEBRA_TEST_TIMEOUT=<secs>`; `=0` disables the bound for
 # local debugging only.
 
 const
   DefaultSuiteTimeoutSec = 300
   TimeoutEnvVar = "DEBRA_TEST_TIMEOUT"
+  ForcePortableEnvVar = "DEBRA_FORCE_PORTABLE_TIMEOUT"
 
 proc suiteTimeoutSec(default: int): int =
   if not existsEnv(TimeoutEnvVar):
@@ -42,18 +46,59 @@ proc suiteTimeoutSec(default: int): int =
   if result < 0:
     quit("ERROR: " & TimeoutEnvVar & " must be >= 0 (got " & raw & ")", 1)
 
-proc timeoutExe(): string =
-  ## Resolve a GNU-compatible `timeout`; fail fast rather than run unbounded.
+proc gnuTimeoutExe(): string =
+  ## Resolve a GNU-compatible `timeout` (empty when absent or when the portable
+  ## runner is forced). Windows' `timeout.exe` fails the `--version` probe.
+  if getEnv(ForcePortableEnvVar) == "1":
+    return ""
   for candidate in ["gtimeout", "timeout"]:
     let exe = findExe(candidate)
     if exe.len > 0 and gorgeEx(quoteShell(exe) & " --version").exitCode == 0:
       return exe
-  quit(
-    "ERROR: no GNU `timeout`/`gtimeout` on PATH; refusing to run test " &
-      "suites unbounded (macOS: brew install coreutils; or set " & TimeoutEnvVar &
-      "=0 to opt out for local debugging)",
-    1,
-  )
+
+var portableRunnerBuilt = false
+
+proc portableRunner(): string =
+  ## Compile scripts/bounded_run.nim once per nimble invocation (nim's own
+  ## cache keeps repeat builds cheap): the fallback bound for hosts without GNU
+  ## `timeout` (stock macOS, Windows).
+  let
+    src = thisDir() / "scripts" / "bounded_run.nim"
+    dir = thisDir() / "nimcache" / "tools"
+  result = dir / "bounded_run" & ExeExt
+  if not portableRunnerBuilt:
+    mkDir dir
+    # Build under a unique name, then rename into place: concurrent nimble runs
+    # (e.g. `just test` + `just test-fast`) never see a half-written binary.
+    # NimScript has no pid/clock: take a per-process token from the shell
+    # (`$$` is the pid of that shell; cmd.exe's %RANDOM% on Windows).
+    when defined(windows):
+      const tokenCmd = "echo %RANDOM%%RANDOM%%RANDOM%"
+    else:
+      const tokenCmd = "echo $$"
+    let
+      token = gorgeEx(tokenCmd).output.strip()
+      tmp = dir / ("bounded_run_" & token & ExeExt)
+    try:
+      let (output, code) =
+        gorgeEx("nim c --hints:off -o:" & quoteShell(tmp) & " " & quoteShell(src))
+      if code != 0:
+        quit(
+          "ERROR: cannot build the portable bounded runner " & src &
+            "; refusing to run test suites unbounded (install GNU coreutils, or set " &
+            TimeoutEnvVar & "=0 to opt out for local debugging)\n" & output,
+          1,
+        )
+      try:
+        mvFile(tmp, result)
+      except OSError:
+        # Windows cannot replace a running binary; the existing one is equivalent.
+        if not fileExists(result):
+          quit("ERROR: cannot install the portable bounded runner at " & result, 1)
+    finally:
+      if fileExists(tmp):
+        rmFile(tmp)
+    portableRunnerBuilt = true
 
 proc pruneTestBinaries() =
   ## Remove compiled test binaries without an extension left in tests/.
@@ -78,11 +123,16 @@ proc runSuite(
   ## it is compiled, so it cannot outlive a killed or timed-out run.
   let
     secs = suiteTimeoutSec(timeoutSec)
-    limiter =
+    gnu =
       if secs == 0:
         ""
       else:
-        timeoutExe()
+        gnuTimeoutExe()
+    portable =
+      if secs == 0 or gnu.len > 0:
+        ""
+      else:
+        portableRunner()
     bin = thisDir() / "nimcache" / "bin" / splitFile(file).name & ExeExt
   when defined(windows):
     const devNull = "NUL"
@@ -96,21 +146,28 @@ proc runSuite(
     exec compileCmd
     if removeSourceAfterCompile and fileExists(file):
       rmFile(file)
+    # No early `return` in this try: on Nim >= 2.4 a `return` inside try/finally
+    # trips the NimScript VM assertion `savedPC < 0` (vm.nim), so branch instead.
     if secs == 0:
       echo "WARNING: " & TimeoutEnvVar & "=0; running " & file & " unbounded"
       exec quoteShell(bin) & " < " & devNull
-      return
-    let bounded =
-      quoteShell(limiter) & " --kill-after=10 " & $secs & " " & quoteShell(bin) & " < " &
-      devNull
-    when defined(windows):
-      exec bounded
+    elif portable.len > 0:
+      # No shell constructs: the helper nulls stdin, enforces the bound and
+      # prints the TIMEOUT report itself.
+      exec quoteShell(portable) & " " & $secs & " " & quoteShell(file) & " " &
+        quoteShell(bin)
     else:
-      # The report is assembled by printf so the literal marker never appears in
-      # the command text that nimscript echoes on any non-zero exit.
-      exec bounded & " || { rc=$?; if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then " &
-        "printf '%sOUT: %s exceeded %ss\\n' TIME " & quoteShell(file) & " " & $secs &
-        " >&2; fi; exit $rc; }"
+      let bounded =
+        quoteShell(gnu) & " --kill-after=10 " & $secs & " " & quoteShell(bin) & " < " &
+        devNull
+      when defined(windows):
+        exec bounded
+      else:
+        # The report is assembled by printf so the literal marker never appears in
+        # the command text that nimscript echoes on any non-zero exit.
+        exec bounded & " || { rc=$?; if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then " &
+          "printf '%sOUT: %s exceeded %ss\\n' TIME " & quoteShell(file) & " " & $secs &
+          " >&2; fi; exit $rc; }"
   finally:
     if fileExists(bin):
       rmFile(bin)
