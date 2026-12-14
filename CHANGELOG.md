@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **chore: update Polyform template v0.8.1 → v0.9.0**: Migrated dependency version updates to Renovate-only (`.github/renovate.json` with `rangeStrategy: "update-lockfile"` and `**/*.nimble`, GitHub Actions, and dev dependency grouping rules), removed `.github/dependabot.yml` and `.github/workflows/dependabot-verify.yml`, and added `.github/workflows/renovate-verify.yml`.
 - **chore: update Polyform template v0.2.2 → v0.8.1**: Applied the upstream Polyform template update (security rulesets + `just protect-repo`/`check-protection`, bounded per-suite `runSuite` test runner in `debra.nimble` with `DEBRA_TEST_TIMEOUT` and portable `scripts/bounded_run.nim` fallback for macOS/Windows runners without GNU `timeout`, `just test-fast`, `just check-nimony`, `just clean-cache`, project-local nimcache/ccache config in `config.nims`/`nim.cfg`/`tests/config.nims`, `scripts/onboard.py` provenance tooling). `nimble test`/`testExamples` now run every suite through `runSuite` while keeping the existing all-MM/C++/negative/should_fail coverage.
 
 ## [0.11.5] - 2026-04-19
